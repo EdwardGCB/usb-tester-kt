@@ -16,6 +16,8 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import inttelgo.app.usbtester.logic.OptiumNeoParser
+import inttelgo.app.usbtester.logic.OptiumNeoProtocol
 import inttelgo.app.usbtester.logic.UsbScanState
 import inttelgo.app.usbtester.models.UsbDeviceInfo
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.text.get
 
 class UsbDeviceViewModel(private val context: Context) : ViewModel() {
 
@@ -31,8 +34,7 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
         private const val TAG = "UsbDeviceViewModel"
         private const val ACTION_USB_PERMISSION = "com.example.usbdevicescanner.USB_PERMISSION"
         private const val ABBOTT_VENDOR_ID = 0x1a61
-        private const val OPTIUM_NEO_PRODUCT_ID = 0x3953
-        private const val TIMEOUT_MS = 5000
+        private const val OPTIUM_NEO_PRODUCT_ID = 0x3850
     }
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -43,10 +45,12 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
     private val _devices = MutableStateFlow<List<UsbDeviceInfo>>(emptyList())
     val devices: StateFlow<List<UsbDeviceInfo>> = _devices
 
+    private val _optiumNeoDevices = MutableStateFlow<Set<String>>(emptySet())
+    val optiumNeoDevices: StateFlow<Set<String>> = _optiumNeoDevices
+
     private val _selectedDevice = MutableStateFlow<UsbDeviceInfo?>(null)
     val selectedDevice: StateFlow<UsbDeviceInfo?> = _selectedDevice
 
-    // Estado para los datos del glucómetro
     private val _glucometerData = MutableStateFlow<GlucometerDataState>(GlucometerDataState.Idle)
     val glucometerData: StateFlow<GlucometerDataState> = _glucometerData
 
@@ -126,6 +130,14 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
 
                 _devices.value = deviceList
 
+                // Actualizar qué dispositivos son Optium Neo
+                _optiumNeoDevices.value = deviceList
+                    .filter { isOptiumNeo(it) }
+                    .map { it.deviceName }
+                    .toSet()
+
+                Log.d(TAG, "Dispositivos Optium Neo encontrados: ${_optiumNeoDevices.value}")
+
                 when {
                     deviceList.isEmpty() -> {
                         _scanState.value = UsbScanState.NoDevicesFound
@@ -173,59 +185,11 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
         _selectedDevice.value = device
     }
 
-    fun getDeviceDetails(deviceInfo: UsbDeviceInfo): String {
-        return try {
-            val device = usbManager.deviceList[deviceInfo.deviceName]
-            if (device != null && usbManager.hasPermission(device)) {
-                buildString {
-                    append("=== INFORMACIÓN DEL DISPOSITIVO ===\n\n")
-                    append("Nombre: ${deviceInfo.getDisplayName()}\n")
-                    append("Ruta del dispositivo: ${device.deviceName}\n\n")
-                    append("=== IDENTIFICACIÓN ===\n")
-                    append("Vendor ID: 0x${deviceInfo.vendorId.toString(16).uppercase()}\n")
-                    append("Product ID: 0x${deviceInfo.productId.toString(16).uppercase()}\n")
-                    append("Device ID: ${deviceInfo.deviceId}\n")
-                    append("Número de serie: ${deviceInfo.serialNumber ?: "No disponible"}\n\n")
-                    append("=== ESPECIFICACIONES ===\n")
-                    append("Clase: ${deviceInfo.deviceClass}\n")
-                    append("Subclase: ${deviceInfo.deviceSubclass}\n")
-                    append("Protocolo: ${deviceInfo.deviceProtocol}\n")
-                    append("Versión USB: ${deviceInfo.version}\n")
-                    append("Número de interfaces: ${deviceInfo.interfaceCount}\n\n")
-                    append("=== INTERFACES ===\n")
-                    for (i in 0 until device.interfaceCount) {
-                        val usbInterface = device.getInterface(i)
-                        append("Interface $i:\n")
-                        append("  - Clase: ${usbInterface.interfaceClass}\n")
-                        append("  - Subclase: ${usbInterface.interfaceSubclass}\n")
-                        append("  - Protocolo: ${usbInterface.interfaceProtocol}\n")
-                        append("  - Endpoints: ${usbInterface.endpointCount}\n")
-
-                        // Mostrar información de endpoints
-                        for (j in 0 until usbInterface.endpointCount) {
-                            val endpoint = usbInterface.getEndpoint(j)
-                            val direction = if (endpoint.direction == UsbConstants.USB_DIR_IN) "IN" else "OUT"
-                            val type = when (endpoint.type) {
-                                UsbConstants.USB_ENDPOINT_XFER_CONTROL -> "CONTROL"
-                                UsbConstants.USB_ENDPOINT_XFER_BULK -> "BULK"
-                                UsbConstants.USB_ENDPOINT_XFER_INT -> "INTERRUPT"
-                                UsbConstants.USB_ENDPOINT_XFER_ISOC -> "ISOCHRONOUS"
-                                else -> "UNKNOWN"
-                            }
-                            append("    Endpoint $j: $direction, Type: $type, MaxPacket: ${endpoint.maxPacketSize}\n")
-                        }
-                    }
-                }
-            } else {
-                "Se requieren permisos para acceder a la información detallada del dispositivo."
-            }
-        } catch (e: Exception) {
-            "Error al obtener detalles del dispositivo: ${e.message}"
-        }
-    }
-
     fun isOptiumNeo(deviceInfo: UsbDeviceInfo): Boolean {
-        return deviceInfo.vendorId == ABBOTT_VENDOR_ID && deviceInfo.productId == OPTIUM_NEO_PRODUCT_ID
+        val isNeo = deviceInfo.vendorId == ABBOTT_VENDOR_ID &&
+                deviceInfo.productId == OPTIUM_NEO_PRODUCT_ID
+        Log.v(TAG, "Verificando ${deviceInfo.deviceName}: VID=${deviceInfo.vendorId}, PID=${deviceInfo.productId}, isNeo=$isNeo")
+        return isNeo
     }
 
     fun readGlucometerData(deviceInfo: UsbDeviceInfo) {
@@ -252,7 +216,6 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
             var hidInterface: UsbInterface? = null
 
             try {
-                // Buscar la interfaz HID correcta
                 hidInterface = findHidInterface(device)
                 if (hidInterface == null) {
                     Log.e(TAG, "No se encontró interfaz HID")
@@ -267,7 +230,6 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
                     return@launch
                 }
 
-                // Reclamar la interfaz con force = true
                 if (!connection.claimInterface(hidInterface, true)) {
                     Log.e(TAG, "No se pudo reclamar la interfaz")
                     _glucometerData.value = GlucometerDataState.Error("Error al reclamar interfaz")
@@ -276,63 +238,41 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
 
                 Log.d(TAG, "Interfaz HID reclamada exitosamente")
 
-                // Encontrar endpoints IN y OUT
-                val (endpointIn, endpointOut) = findEndpoints(hidInterface)
-
+                val (endpointIn, _) = findEndpoints(hidInterface)
                 if (endpointIn == null) {
                     Log.e(TAG, "No se encontró endpoint IN")
                     _glucometerData.value = GlucometerDataState.Error("Endpoint IN no encontrado")
                     return@launch
                 }
 
-                Log.d(TAG, "Endpoints encontrados - IN: ${endpointIn.address}, OUT: ${endpointOut?.address}")
+                Log.d(TAG, "Usando protocolo Optium Neo")
 
-                // --- COMUNICACIÓN CON EL GLUCÓMETRO ---
+                // Inicializar protocolo
+                val protocol = OptiumNeoProtocol()
+                if (!protocol.initCommunication(connection, hidInterface, endpointIn)) {
+                    _glucometerData.value = GlucometerDataState.Error("Error al inicializar comunicación")
+                    return@launch
+                }
 
-                // Comando para obtener datos (ejemplo, debes ajustar según protocolo Abbott)
-                // Basado en el repo, el protocolo HID del Optium Neo usa comandos específicos
-                val commands = listOf(
-                    byteArrayOf(0x04, 0x05), // Get Software Version
-                    byteArrayOf(0x06, 0x00), // Get Serial Number
-                    byteArrayOf(0x03, 0x00)  // Get Records
-                )
+                delay(500)
 
-                for (command in commands) {
-                    Log.d(TAG, "Enviando comando: ${command.joinToString { "%02X".format(it) }}")
+                val results = StringBuilder()
 
-                    // Enviar comando
-                    val sent = if (endpointOut != null) {
-                        // Si hay endpoint OUT, usar bulkTransfer
-                        connection.bulkTransfer(endpointOut, command, command.size, TIMEOUT_MS)
-                    } else {
-                        // Si no hay endpoint OUT, usar Control Transfer
-                        sendHidReport(connection, hidInterface, command)
-                    }
+                // Obtener información del dispositivo
+                results.append(getDeviceInfo(protocol, connection, hidInterface, endpointIn))
+                delay(300)
 
-                    if (sent < 0) {
-                        Log.e(TAG, "Error al enviar comando: $sent")
-                        continue
-                    }
+                // Obtener registros de glucosa
+                val glucoseData = getGlucoseRecords(protocol, connection, hidInterface, endpointIn)
+                results.append(glucoseData)
 
-                    Log.d(TAG, "Comando enviado exitosamente: $sent bytes")
-
-                    // Leer respuesta
-                    val buffer = ByteArray(endpointIn.maxPacketSize)
-                    val received = connection.bulkTransfer(endpointIn, buffer, buffer.size, TIMEOUT_MS)
-
-                    if (received > 0) {
-                        val responseData = buffer.copyOf(received)
-                        Log.i(TAG, "Respuesta recibida: ${responseData.joinToString { "%02X".format(it) }}")
-
-                        // Procesar respuesta según el protocolo Abbott
-                        val parsedData = parseOptiumNeoResponse(responseData)
-                        _glucometerData.value = GlucometerDataState.Success(parsedData)
-                    } else {
-                        Log.w(TAG, "No se recibió respuesta o timeout")
-                    }
-
-                    // Pequeña pausa entre comandos
-                    delay(100)
+                if (results.isEmpty()) {
+                    _glucometerData.value = GlucometerDataState.Error("No se recibieron datos del dispositivo")
+                } else {
+                    Log.d(TAG, "╔═══════════════════════════════════╗")
+                    Log.d(TAG, "║     LECTURA COMPLETADA           ║")
+                    Log.d(TAG, "╚═══════════════════════════════════╝")
+                    _glucometerData.value = GlucometerDataState.Success(results.toString())
                 }
 
             } catch (e: Exception) {
@@ -350,15 +290,186 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
         }
     }
 
+    private suspend fun getDeviceInfo(
+        protocol: OptiumNeoProtocol,
+        connection: UsbDeviceConnection,
+        hidInterface: UsbInterface,
+        endpoint: UsbEndpoint
+    ): String = buildString {
+        // Número de serie
+        try {
+            val serial = protocol.sendTextCommand(
+                connection, hidInterface, endpoint,
+                OptiumNeoProtocol.TEXT_CMD_SERIAL
+            )
+            if (serial != null) {
+                append("=== NÚMERO DE SERIE ===\n$serial\n\n")
+            }
+            delay(300)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error obteniendo serial", e)
+        }
+
+        // Versión del software
+        try {
+            val version = protocol.sendTextCommand(
+                connection, hidInterface, endpoint,
+                OptiumNeoProtocol.TEXT_CMD_SOFTWARE_VERSION
+            )
+            if (version != null) {
+                append("=== VERSIÓN DE SOFTWARE ===\n$version\n\n")
+            }
+            delay(300)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error obteniendo versión", e)
+        }
+
+        // Fecha y hora
+        try {
+            val date = protocol.sendTextCommand(
+                connection, hidInterface, endpoint,
+                OptiumNeoProtocol.TEXT_CMD_DATE
+            )
+            val time = protocol.sendTextCommand(
+                connection, hidInterface, endpoint,
+                OptiumNeoProtocol.TEXT_CMD_TIME
+            )
+            if (date != null && time != null) {
+                append("=== FECHA Y HORA DEL DISPOSITIVO ===\n$date $time\n\n")
+            }
+            delay(300)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error obteniendo fecha/hora", e)
+        }
+    }
+
+    private suspend fun getGlucoseRecords(
+        protocol: OptiumNeoProtocol,
+        connection: UsbDeviceConnection,
+        hidInterface: UsbInterface,
+        endpoint: UsbEndpoint
+    ): String = buildString {
+        try {
+            Log.d(TAG, "╔═══════════════════════════════════╗")
+            Log.d(TAG, "║   OBTENIENDO REGISTROS           ║")
+            Log.d(TAG, "╚═══════════════════════════════════╝")
+
+            val records = protocol.getAllRecords(connection, hidInterface, endpoint)
+            Log.d(TAG, "Total de líneas recibidas: ${records.size}")
+
+            if (records.isNotEmpty()) {
+                val stats = OptiumNeoParser.analyzeAllRecords(records)
+
+                append("=== RESUMEN DE REGISTROS ===\n")
+                append("Total de registros: ${stats.totalRecords}\n")
+                append("├─ Mediciones de glucosa: ${stats.glucoseCount}\n")
+                append("├─ Controles de glucosa: ${stats.glucoseControlCount}\n")
+                append("├─ Cambios de hora: ${stats.timeChangeCount}\n")
+                append("├─ Cetonas: ${stats.ketoneCount}\n")
+                append("└─ Otros: ${stats.otherCount}\n\n")
+
+                if (stats.glucoseCount > 0) {
+                    append("=== MEDICIONES DE GLUCOSA ===\n\n")
+
+                    records.forEach { record ->
+                        val glucoseRecord = OptiumNeoParser.parseGlucoseRecord(record)
+                        if (glucoseRecord != null && !glucoseRecord.isControl) {
+                            append("${glucoseRecord.timestamp} - ${glucoseRecord.value} mg/dL\n")
+                            Log.d(TAG, "✓ Glucosa: ${glucoseRecord.timestamp} - ${glucoseRecord.value} mg/dL")
+                        }
+                    }
+
+                    append("\n✓ Se encontraron ${stats.glucoseCount} mediciones\n")
+                } else {
+                    append("═══════════════════════════════════════\n")
+                    append("⚠️ NO HAY MEDICIONES DE GLUCOSA\n")
+                    append("═══════════════════════════════════════\n\n")
+
+                    if (stats.timeChangeCount > 0) {
+                        append("El dispositivo contiene ${stats.timeChangeCount} ")
+                        append("cambio${if (stats.timeChangeCount != 1) "s" else ""} de hora.\n\n")
+                    }
+
+                    append("Esto puede significar que:\n")
+                    append("• No se han realizado mediciones de glucosa\n")
+                    append("• Las mediciones fueron borradas del dispositivo\n\n")
+                    append("👉 Realiza una medición de glucosa e intenta de nuevo.\n")
+                }
+
+                // Log detallado
+                Log.d(TAG, "═══ ANÁLISIS DETALLADO ═══")
+                records.forEachIndexed { index, record ->
+                    Log.v(TAG, "[$index] ${OptiumNeoParser.analyzeRecord(record)}")
+                }
+            } else {
+                append("=== REGISTROS ===\n")
+                append("❌ No hay registros en el dispositivo\n\n")
+                append("Realiza una medición de glucosa e intenta de nuevo.\n")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error obteniendo registros", e)
+            append("\n❌ Error al obtener registros: ${e.message}\n")
+        }
+    }
+
+    fun getDeviceDetails(deviceInfo: UsbDeviceInfo): String {
+        return try {
+            val device = usbManager.deviceList[deviceInfo.deviceName]
+            if (device != null && usbManager.hasPermission(device)) {
+                buildString {
+                    append("=== INFORMACIÓN DEL DISPOSITIVO ===\n\n")
+                    append("Nombre: ${deviceInfo.getDisplayName()}\n")
+                    append("Ruta: ${device.deviceName}\n\n")
+                    append("=== IDENTIFICACIÓN ===\n")
+                    append("Vendor ID: 0x${deviceInfo.vendorId.toString(16).uppercase()}\n")
+                    append("Product ID: 0x${deviceInfo.productId.toString(16).uppercase()}\n")
+                    append("Device ID: ${deviceInfo.deviceId}\n")
+                    append("Serial: ${deviceInfo.serialNumber ?: "No disponible"}\n\n")
+                    append("=== ESPECIFICACIONES ===\n")
+                    append("Clase: ${deviceInfo.deviceClass}\n")
+                    append("Subclase: ${deviceInfo.deviceSubclass}\n")
+                    append("Protocolo: ${deviceInfo.deviceProtocol}\n")
+                    append("Versión USB: ${deviceInfo.version}\n")
+                    append("Interfaces: ${deviceInfo.interfaceCount}\n\n")
+
+                    append("=== INTERFACES ===\n")
+                    for (i in 0 until device.interfaceCount) {
+                        val iface = device.getInterface(i)
+                        append("Interface $i:\n")
+                        append("  - Clase: ${iface.interfaceClass}\n")
+                        append("  - Subclase: ${iface.interfaceSubclass}\n")
+                        append("  - Protocolo: ${iface.interfaceProtocol}\n")
+                        append("  - Endpoints: ${iface.endpointCount}\n")
+
+                        for (j in 0 until iface.endpointCount) {
+                            val ep = iface.getEndpoint(j)
+                            val dir = if (ep.direction == UsbConstants.USB_DIR_IN) "IN" else "OUT"
+                            val type = when (ep.type) {
+                                UsbConstants.USB_ENDPOINT_XFER_CONTROL -> "CONTROL"
+                                UsbConstants.USB_ENDPOINT_XFER_BULK -> "BULK"
+                                UsbConstants.USB_ENDPOINT_XFER_INT -> "INTERRUPT"
+                                UsbConstants.USB_ENDPOINT_XFER_ISOC -> "ISOCHRONOUS"
+                                else -> "UNKNOWN"
+                            }
+                            append("    EP $j: $dir, $type, MaxPacket: ${ep.maxPacketSize}\n")
+                        }
+                    }
+                }
+            } else {
+                "Se requieren permisos para acceder a la información del dispositivo."
+            }
+        } catch (e: Exception) {
+            "Error al obtener detalles: ${e.message}"
+        }
+    }
+
     private fun findHidInterface(device: UsbDevice): UsbInterface? {
         for (i in 0 until device.interfaceCount) {
             val usbInterface = device.getInterface(i)
-            // HID class = 3
-            if (usbInterface.interfaceClass == 3) {
+            if (usbInterface.interfaceClass == 3) { // HID class
                 return usbInterface
             }
         }
-        // Si no encuentra HID class, intentar con la primera interfaz
         return if (device.interfaceCount > 0) device.getInterface(0) else null
     }
 
@@ -385,46 +496,6 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
         return Pair(endpointIn, endpointOut)
     }
 
-    private fun sendHidReport(
-        connection: UsbDeviceConnection,
-        usbInterface: UsbInterface,
-        data: ByteArray
-    ): Int {
-        val requestType = 0x21 // Class | Interface | Host-to-Device
-        val request = 0x09     // SET_REPORT
-        val value = 0x0200 or (data[0].toInt() and 0xFF) // Report Type Output + Report ID
-        val index = usbInterface.id
-
-        return connection.controlTransfer(
-            requestType,
-            request,
-            value,
-            index,
-            data,
-            data.size,
-            TIMEOUT_MS
-        )
-    }
-
-    private fun parseOptiumNeoResponse(data: ByteArray): String {
-        // Aquí debes implementar el parser según el protocolo Abbott
-        // Este es un ejemplo básico
-        return buildString {
-            append("Datos recibidos (${data.size} bytes):\n")
-            append(data.joinToString(" ") { "%02X".format(it) })
-            append("\n\n")
-
-            // Intentar interpretar como ASCII si es posible
-            val ascii = data.filter { it in 32..126 }.map { it.toInt().toChar() }.joinToString("")
-            if (ascii.isNotEmpty()) {
-                append("ASCII: $ascii\n")
-            }
-
-            // TODO: Implementar parser específico del protocolo Abbott Optium Neo
-            // Basándote en la documentación del dispositivo
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
         try {
@@ -435,11 +506,9 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
     }
 }
 
-// Clase para manejar el estado de los datos del glucómetro
 sealed class GlucometerDataState {
     object Idle : GlucometerDataState()
     object Reading : GlucometerDataState()
     data class Success(val data: String) : GlucometerDataState()
     data class Error(val message: String) : GlucometerDataState()
 }
-

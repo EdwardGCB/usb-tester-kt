@@ -1,5 +1,6 @@
 package inttelgo.app.usbtester.screens
 
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,17 +69,18 @@ fun UsbScannerScreen(
     val devices by viewModel.devices.collectAsState()
     val selectedDevice by viewModel.selectedDevice.collectAsState()
     val glucometerData by viewModel.glucometerData.collectAsState()
+    val optiumNeoDevices by viewModel.optiumNeoDevices.collectAsState()
 
     val showDetailsDialog = remember { mutableStateOf(false) }
     val showGlucometerDataDialog = remember { mutableStateOf(false) }
 
-    Column (
+    Column(
         modifier = modifier
             .fillMaxSize()
             .padding(16.dp)
     ) {
         // Header
-        Card (
+        Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.primaryContainer
@@ -113,7 +115,7 @@ fun UsbScannerScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         // Botón principal de escaneo
-        Button (
+        Button(
             onClick = { viewModel.scanDevices() },
             modifier = Modifier
                 .fillMaxWidth()
@@ -175,13 +177,16 @@ fun UsbScannerScreen(
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
 
-                LazyColumn (
+                LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(devices) { device ->
+                        // MODIFICADO: Usar el StateFlow para determinar si es Optium Neo
+                        val isOptiumNeo = optiumNeoDevices.contains(device.deviceName)
+
                         DeviceCard(
                             device = device,
-                            isOptiumNeo = viewModel.isOptiumNeo(device),
+                            isOptiumNeo = isOptiumNeo,
                             onDeviceClick = {
                                 viewModel.selectDevice(it)
                                 showDetailsDialog.value = true
@@ -305,7 +310,6 @@ private fun StatusCard(
     }
 }
 
-
 @Composable
 private fun DeviceCard(
     device: UsbDeviceInfo,
@@ -314,10 +318,13 @@ private fun DeviceCard(
     onRequestPermission: (UsbDeviceInfo) -> Unit,
     onReadGlucometer: (UsbDeviceInfo) -> Unit
 ) {
+    // Log para debugging
+    Log.d("DeviceCard", "Rendering ${device.deviceName}: isOptiumNeo=$isOptiumNeo, hasPermission=${device.hasPermission}")
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable() { onDeviceClick(device) },
+            .clickable { onDeviceClick(device) },
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
@@ -329,7 +336,6 @@ private fun DeviceCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    // Nombre del dispositivo con badge si es Optium Neo
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -375,14 +381,14 @@ private fun DeviceCard(
                 }
 
                 // Estado de permisos
-                Surface (
+                Surface(
                     color = if (device.hasPermission)
                         MaterialTheme.colorScheme.primaryContainer
                     else
                         MaterialTheme.colorScheme.errorContainer,
                     shape = RoundedCornerShape(8.dp)
                 ) {
-                    Row (
+                    Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -411,13 +417,14 @@ private fun DeviceCard(
                 }
             }
 
-            // Botones de acción
+            // Botones de acción - LÓGICA SIMPLIFICADA Y REACTIVA
             if (!device.hasPermission || isOptiumNeo) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Botón de solicitar permiso
                     if (!device.hasPermission) {
                         Button(
                             onClick = { onRequestPermission(device) },
@@ -436,6 +443,7 @@ private fun DeviceCard(
                         }
                     }
 
+                    // Botón de leer datos del glucómetro
                     if (isOptiumNeo && device.hasPermission) {
                         Button(
                             onClick = { onReadGlucometer(device) },
@@ -445,7 +453,7 @@ private fun DeviceCard(
                             )
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Warning, // Usa un ícono médico si tienes
+                                imageVector = Icons.Default.Warning,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -479,7 +487,6 @@ private fun GlucometerDataDialog(
             Column(
                 modifier = Modifier.padding(24.dp)
             ) {
-                // Título
                 Text(
                     text = "Datos del Glucómetro",
                     style = MaterialTheme.typography.headlineSmall,
@@ -488,7 +495,6 @@ private fun GlucometerDataDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Contenido según el estado
                 when (dataState) {
                     is GlucometerDataState.Idle -> {
                         Text("Esperando...")
@@ -541,7 +547,6 @@ private fun GlucometerDataDialog(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // Mostrar datos en un contenedor scrolleable
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -608,10 +613,9 @@ private fun GlucometerDataDialog(
                     }
                 }
 
-                // Botón cerrar (excepto cuando está leyendo)
                 if (dataState !is GlucometerDataState.Reading) {
                     Spacer(modifier = Modifier.height(16.dp))
-                    TextButton (
+                    TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.align(Alignment.End)
                     ) {
@@ -622,5 +626,3 @@ private fun GlucometerDataDialog(
         }
     }
 }
-
-
