@@ -6,6 +6,19 @@ object OptiumNeoParser {
     private const val TAG = "OptiumNeoParser"
 
     /**
+     * Estadísticas de los registros
+     */
+    data class RecordStats(
+        val totalRecords: Int,
+        val glucoseCount: Int,
+        val glucoseControlCount: Int,
+        val timeChangeCount: Int,
+        val ketoneCount: Int,
+        val otherCount: Int,
+        val latestGlucose: GlucoseRecord? = null  // Medición más reciente
+    )
+
+    /**
      * Analiza un registro y retorna su tipo y datos
      */
     fun analyzeRecord(record: String): String {
@@ -129,18 +142,6 @@ object OptiumNeoParser {
     }
 
     /**
-     * Estadísticas de los registros
-     */
-    data class RecordStats(
-        val totalRecords: Int,
-        val glucoseCount: Int,
-        val glucoseControlCount: Int,
-        val timeChangeCount: Int,
-        val ketoneCount: Int,
-        val otherCount: Int
-    )
-
-    /**
      * Analiza todos los registros y retorna estadísticas
      */
     fun analyzeAllRecords(records: List<String>): RecordStats {
@@ -149,6 +150,7 @@ object OptiumNeoParser {
         var timeChangeCount = 0
         var ketoneCount = 0
         var otherCount = 0
+        var latestGlucoseRecord: GlucoseRecord? = null
 
         records.forEach { record ->
             val fields = record.trim().split(",")
@@ -157,6 +159,12 @@ object OptiumNeoParser {
                     RecordType.GLUCOSE -> {
                         val glucoseRecord = parseGlucoseRecord(record)
                         if (glucoseRecord != null) {
+                            // Actualizar la medición más reciente
+                            if (latestGlucoseRecord == null ||
+                                glucoseRecord.timestamp > latestGlucoseRecord.timestamp) {
+                                latestGlucoseRecord = glucoseRecord
+                            }
+
                             if (glucoseRecord.isControl) {
                                 glucoseControlCount++
                             } else {
@@ -177,7 +185,43 @@ object OptiumNeoParser {
             glucoseControlCount = glucoseControlCount,
             timeChangeCount = timeChangeCount,
             ketoneCount = ketoneCount,
-            otherCount = otherCount
+            otherCount = otherCount,
+            latestGlucose = latestGlucoseRecord
         )
+    }
+
+    /**
+     * Obtiene solo las mediciones de glucosa (sin controles ni otros tipos)
+     */
+    fun getGlucoseRecords(records: List<String>, includeControls: Boolean = true): List<GlucoseRecord> {
+        val glucoseRecords = mutableListOf<GlucoseRecord>()
+
+        records.forEach { record ->
+            val glucoseRecord = parseGlucoseRecord(record)
+            if (glucoseRecord != null) {
+                if (includeControls || !glucoseRecord.isControl) {
+                    glucoseRecords.add(glucoseRecord)
+                }
+            }
+        }
+
+        // Ordenar por fecha (más reciente primero)
+        return glucoseRecords.sortedByDescending { it.timestamp }
+    }
+
+    /**
+     * Obtiene la medición más reciente que cumpla los criterios
+     */
+    fun getMostRecentValidReading(
+        records: List<String>,
+        maxHoursOld: Long = 168, // 7 días por defecto
+        includeControls: Boolean = true
+    ): GlucoseRecord? {
+        val glucoseRecords = getGlucoseRecords(records, includeControls)
+
+        return glucoseRecords.firstOrNull { record ->
+            val hoursAgo = record.getHoursAgo()
+            hoursAgo >= 0 && hoursAgo <= maxHoursOld
+        }
     }
 }

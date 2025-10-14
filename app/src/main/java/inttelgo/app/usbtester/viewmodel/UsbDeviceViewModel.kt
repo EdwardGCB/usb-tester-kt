@@ -362,24 +362,72 @@ class UsbDeviceViewModel(private val context: Context) : ViewModel() {
 
                 append("=== RESUMEN DE REGISTROS ===\n")
                 append("Total de registros: ${stats.totalRecords}\n")
-                append("├─ Mediciones de glucosa: ${stats.glucoseCount}\n")
-                append("├─ Controles de glucosa: ${stats.glucoseControlCount}\n")
+                append("├─ Mediciones de paciente: ${stats.glucoseCount}\n")
+                append("├─ Mediciones de control: ${stats.glucoseControlCount}\n")
                 append("├─ Cambios de hora: ${stats.timeChangeCount}\n")
                 append("├─ Cetonas: ${stats.ketoneCount}\n")
                 append("└─ Otros: ${stats.otherCount}\n\n")
 
-                if (stats.glucoseCount > 0) {
-                    append("=== MEDICIONES DE GLUCOSA ===\n\n")
+                val totalGlucoseMeasurements = stats.glucoseCount + stats.glucoseControlCount
 
+                if (totalGlucoseMeasurements > 0) {
+                    // Mostrar la medición más reciente destacada
+                    stats.latestGlucose?.let { latest ->
+                        append("╔═══════════════════════════════════════╗\n")
+                        append("║    MEDICIÓN MÁS RECIENTE             ║\n")
+                        append("╚═══════════════════════════════════════╝\n\n")
+                        append("📅 Fecha: ${latest.timestamp}\n")
+                        append("🩸 Glucosa: ${latest.value} mg/dL\n")
+
+                        val hoursAgo = latest.getHoursAgo()
+                        if (hoursAgo >= 0) {
+                            val timeText = when {
+                                hoursAgo < 1 -> "Hace menos de 1 hora"
+                                hoursAgo < 24 -> "Hace $hoursAgo hora${if (hoursAgo != 1L) "s" else ""}"
+                                else -> {
+                                    val days = hoursAgo / 24
+                                    "Hace $days día${if (days != 1L) "s" else ""}"
+                                }
+                            }
+                            append("⏰ $timeText\n")
+                        }
+
+                        append("📝 Tipo: ${if (latest.isControl) "Solución de control" else "Medición de paciente"}\n")
+
+                        if (latest.isRecent()) {
+                            append("✅ Medición reciente (últimas 24 horas)\n")
+                        } else if (hoursAgo > 168) { // 7 días
+                            append("⚠️ Medición antigua (más de 7 días)\n")
+                        }
+                        append("\n")
+                    }
+
+                    append("=== TODAS LAS MEDICIONES ===\n\n")
+
+                    // Mostrar todas las mediciones (incluyendo controles)
+                    var displayCount = 0
                     records.forEach { record ->
                         val glucoseRecord = OptiumNeoParser.parseGlucoseRecord(record)
-                        if (glucoseRecord != null && !glucoseRecord.isControl) {
-                            append("${glucoseRecord.timestamp} - ${glucoseRecord.value} mg/dL\n")
-                            Log.d(TAG, "✓ Glucosa: ${glucoseRecord.timestamp} - ${glucoseRecord.value} mg/dL")
+                        if (glucoseRecord != null) {
+                            displayCount++
+                            val typeIndicator = if (glucoseRecord.isControl) "🧪" else "🩸"
+                            append("$typeIndicator ${glucoseRecord.timestamp} - ${glucoseRecord.value} mg/dL")
+
+                            if (glucoseRecord.isControl) {
+                                append(" (Control)")
+                            }
+
+                            append("\n")
+
+                            Log.d(TAG, "✓ Glucosa: ${glucoseRecord.timestamp} - ${glucoseRecord.value} mg/dL ${if (glucoseRecord.isControl) "(Control)" else ""}")
                         }
                     }
 
-                    append("\n✓ Se encontraron ${stats.glucoseCount} mediciones\n")
+                    append("\n✅ Total: $displayCount medición${if (displayCount != 1) "es" else ""}\n")
+
+                    if (stats.glucoseControlCount > 0) {
+                        append("ℹ️ ${stats.glucoseControlCount} medición${if (stats.glucoseControlCount != 1) "es" else ""} de control incluida${if (stats.glucoseControlCount != 1) "s" else ""}\n")
+                    }
                 } else {
                     append("═══════════════════════════════════════\n")
                     append("⚠️ NO HAY MEDICIONES DE GLUCOSA\n")
